@@ -36,6 +36,24 @@ function _energy_depletion_heatrate_root_alpha(;
     heat_rate_limit::Float64,
     alpha_past::Float64,
 )::Float64
+    return _energy_depletion_heatrate_root_alpha(
+        taf, rho, T_p, R, gamma, S, max_alpha, min_alpha, heat_rate_limit, alpha_past)
+end
+
+# The per-grid-point call of the constrained profile is positional: the keyword
+# form allocated its arguments on every call.
+function _energy_depletion_heatrate_root_alpha(
+    taf::Float64,
+    rho::Float64,
+    T_p::Float64,
+    R::Float64,
+    gamma::Float64,
+    S::Float64,
+    max_alpha::Float64,
+    min_alpha::Float64,
+    heat_rate_limit::Float64,
+    alpha_past::Float64,
+)::Float64
     if !(isfinite(heat_rate_limit) && heat_rate_limit > 0.0)
         return max_alpha
     end

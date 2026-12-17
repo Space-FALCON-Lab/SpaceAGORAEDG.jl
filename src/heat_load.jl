@@ -55,8 +55,13 @@ end
 end
 
 function _edg_weighted_aero_coefficients(spacecraft, temperature::Float64, speed_ratio::Float64, alpha::Float64)
-    panel_links = Tuple(idx for (idx, link) in pairs(spacecraft.links) if !link.root)
-    cl, cd = _edg_journal_spacecraft_aero_coefficients(spacecraft, speed_ratio, panel_links, alpha)
+    # Every link but the root is a controlled panel. The area is summed here
+    # because a tuple of their indices has a length the compiler cannot see.
+    panel_area = 0.0
+    for link in spacecraft.links
+        link.root || (panel_area += max(0.0, Float64(link.ref_area)))
+    end
+    cl, cd = _edg_journal_spacecraft_aero_coefficients(spacecraft, speed_ratio, panel_area, alpha)
     return cl, max(cd, eps(Float64))
 end
 
@@ -84,7 +89,7 @@ end
     return mod(E - e * sin(E), 2pi)
 end
 
-function _edg_drag_passage_duration(config, p::AbstractPredictionContext, pos::SVector{3, Float64}, vel::SVector{3, Float64}, mass::Float64)
+function _edg_drag_passage_duration(config, p::AbstractPredictionContext, pos::SVector{3, Float64}, vel::SVector{3, Float64}, mass::Float64)::Float64
     planet = planet_constants(p)
     oe = rvtoorbitalelement(pos, vel, mass, planet)
     a, e, nu = oe[1], oe[2], oe[6]
@@ -110,10 +115,18 @@ function _edg_drag_passage_duration(config, p::AbstractPredictionContext, pos::S
     return min(duration, config.planning_horizon_s)
 end
 
-function _edg_prediction_time_grid(duration::Float64, step::Float64=0.1)
+function _edg_prediction_time_grid!(times::Vector{Float64}, duration::Float64, step::Float64=0.1)
     n = clamp(ceil(Int, duration / step) + 1, 64, 20_000)
-    return collect(range(0.0, duration; length=n))
+    resize!(times, n)
+    grid = range(0.0, duration; length=n)
+    for j in 1:n
+        times[j] = grid[j]
+    end
+    return times
 end
+
+_edg_prediction_time_grid(duration::Float64, step::Float64=0.1) =
+    _edg_prediction_time_grid!(Float64[], duration, step)
 
 @inline function _edg_chebyshev_t0_t4(x::Float64)
     return (1.0, x, 2.0x^2 - 1.0, 4.0x^3 - 3.0x, 8.0x^4 - 8.0x^2 + 1.0)
@@ -169,14 +182,16 @@ function _edg_closed_form_correction_fit(planet)
     throw(ArgumentError("No deprecated closed-form correction fit is defined for planet $(planet.name)."))
 end
 
-function _edg_closed_form_f1_f2(planet, v0::Float64, gamma0::Float64, times::Vector{Float64}, t_peri::Float64)
+# The correction fits give a constant f1 and a factor that scales the time
+# along the passage into f2.
+function _edg_closed_form_f1_and_f2_scale(planet, v0::Float64, gamma0::Float64)
     velocity_center, velocity_half_width, gamma_center, gamma_half_width, f1_coefficients, f2_coefficients =
         _edg_closed_form_correction_fit(planet)
     velocity_hat = (v0 - velocity_center) / velocity_half_width
     gamma_hat = (rad2deg(gamma0) - gamma_center) / gamma_half_width
     f1 = _edg_chebyshev4(velocity_hat, f1_coefficients)
     log_f2 = _edg_chebyshev44(gamma_hat, velocity_hat, f2_coefficients)
-    return f1, exp(log_f2) .* times ./ (2.0 * t_peri)
+    return f1, exp(log_f2)
 end
 
 # The planets' Chebyshev fits differ in length. Padding them to one tuple type
@@ -186,41 +201,49 @@ const _EDG_DENSITY_FIT_LENGTH = 21
 _edg_pad_density_coefficients(coefficients::Tuple) =
     (coefficients..., ntuple(_ -> 0.0, _EDG_DENSITY_FIT_LENGTH - length(coefficients))...)
 
-function _edg_closed_form_density_fit(planet)
-    if _edg_planet_named(planet, "mars")
-        return 175.0, 125.0, _edg_pad_density_coefficients((-22.904887634115337, -11.841971600850178, 2.449273531108809,
+const _EDG_MARS_DENSITY_COEFFICIENTS = _edg_pad_density_coefficients((-22.904887634115337, -11.841971600850178, 2.449273531108809,
             0.07122528331622979, -0.3143478095124491, 0.1734745257301972,
             -0.14396272246410283, 0.06104818577407287, 0.0738268254164405,
             -0.11983534975043726, 0.052506209635111954, 0.0022260853200571835,
-            -0.0245022530854842)), 13
-    elseif _edg_planet_named(planet, "venus")
-        return 150.0, 100.0, _edg_pad_density_coefficients((-17.17603495187312, -15.971487996237625, 3.1916728583530163,
+            -0.0245022530854842))
+const _EDG_VENUS_DENSITY_COEFFICIENTS = _edg_pad_density_coefficients((-17.17603495187312, -15.971487996237625, 3.1916728583530163,
             0.8296122739608919, -0.891116626156514, -0.018054118127076735,
             0.2016004439406335, 0.0537350005662433, -0.06184791826147179,
             -0.002221184567720138, -0.03852447322489234, 0.11389766896205009,
-            -0.023720859333601994)), 13
-    elseif _edg_planet_named(planet, "earth")
-        return 275.5, 225.0, _edg_pad_density_coefficients((-20.5897273251208688, -8.56737992269037107, 3.45019353462444567,
+            -0.023720859333601994))
+const _EDG_EARTH_DENSITY_COEFFICIENTS = _edg_pad_density_coefficients((-20.5897273251208688, -8.56737992269037107, 3.45019353462444567,
             -1.76485096058359936, 0.601801952591328626, 0.0724429484383713046,
             -0.330361927785729759, 0.307509524503914389, -0.158408358148278777,
             0.00777052279665210299, 0.0781913274877799047, -0.0903365513831131534,
             0.0560317850649417070, -0.0122200602431319916, -0.0147378888840894624,
             0.0175437183414442650, -0.00428819900201210177, -0.0110920129900025574,
-            0.0182659646193858177, -0.0151388155198109841, 0.00619700872461139817)), 21
-    elseif _edg_planet_named(planet, "titan")
-        return 1025.0, 975.0, _edg_pad_density_coefficients((-19.4278696179288133, -14.4426058071846857, 2.69604850426823095,
+            0.0182659646193858177, -0.0151388155198109841, 0.00619700872461139817))
+const _EDG_TITAN_DENSITY_COEFFICIENTS = _edg_pad_density_coefficients((-19.4278696179288133, -14.4426058071846857, 2.69604850426823095,
             -0.336162464509102088, 0.0900778126111024535, -0.136262683746282226,
             0.232875124056659416, -0.226385345471503546, 0.118549197857537245,
             -0.0289659248379974324, 0.0165054791585107323, -0.0478606382329083910,
             0.0650600435627339962, -0.0503265704035375031, 0.0226198266668309125,
             -0.00645321729948887882, 0.00509967575456080676, -0.00943672721749253159,
-            0.00948561230043162319, -0.00620859370479269826, 0.00120768474131884517)), 21
+            0.00948561230043162319, -0.00620859370479269826, 0.00120768474131884517))
+
+function _edg_closed_form_density_fit(planet)
+    if _edg_planet_named(planet, "mars")
+        return 175.0, 125.0, _EDG_MARS_DENSITY_COEFFICIENTS, 13
+    elseif _edg_planet_named(planet, "venus")
+        return 150.0, 100.0, _EDG_VENUS_DENSITY_COEFFICIENTS, 13
+    elseif _edg_planet_named(planet, "earth")
+        return 275.5, 225.0, _EDG_EARTH_DENSITY_COEFFICIENTS, 21
+    elseif _edg_planet_named(planet, "titan")
+        return 1025.0, 975.0, _EDG_TITAN_DENSITY_COEFFICIENTS, 21
     end
     throw(ArgumentError("No deprecated closed-form density fit is defined for planet $(planet.name)."))
 end
 
-function _edg_closed_form_density(planet, altitude_m::Float64)
-    center_km, half_width_km, coefficients, count = _edg_closed_form_density_fit(planet)
+_edg_closed_form_density(planet, altitude_m::Float64) =
+    _edg_closed_form_density(_edg_closed_form_density_fit(planet), altitude_m)
+
+function _edg_closed_form_density(fit::Tuple{Float64, Float64, NTuple{_EDG_DENSITY_FIT_LENGTH, Float64}, Int}, altitude_m::Float64)
+    center_km, half_width_km, coefficients, count = fit
     x = (altitude_m * 1e-3 - center_km) / half_width_km
     t_prev = 1.0
     exponent = coefficients[1]
@@ -273,19 +296,27 @@ function _edg_remaining_closed_form_reference(config, p, pos, vel, mass, env)
         throw(ArgumentError("The remaining closed-form passage is not finite."))
     duration <= config.planning_horizon_s ||
         throw(ArgumentError("The planning horizon truncates the remaining atmospheric passage."))
-    return (;duration, t_peri, entry_speed, entry_gamma, curvature, vertical_rate, phase)
+    # The orbital elements come through the prediction context, so give the fields
+    # their Float64 type for the loops that read them.
+    return (; duration=Float64(duration)::Float64, t_peri=Float64(t_peri)::Float64, entry_speed=Float64(entry_speed)::Float64,
+        entry_gamma=Float64(entry_gamma)::Float64, curvature=Float64(curvature)::Float64,
+        vertical_rate=Float64(vertical_rate)::Float64, phase=Float64(phase)::Float64)
 end
 
 function _edg_remaining_closed_form_heat_load_trajectory(
     config, p, spacecraft, pos, vel, mass, t, env, alpha_profile=Float64[];
-    prediction_step_s::Float64=0.1,
+    prediction_step_s::Float64=0.1, scratch=nothing,
 )
     reference = _edg_remaining_closed_form_reference(config, p, pos, vel, mass, env)
     return _edg_closed_form_heat_load_trajectory(config, p, spacecraft, pos, vel,
         mass, t, env, alpha_profile; prediction_step_s=prediction_step_s,
-        remaining_reference=reference)
+        remaining_reference=reference, scratch=scratch)
 end
 
+# One pass over the grid, with every elementwise step of the closed form fused,
+# because the trajectory is rebuilt for each switching gain the root finder tries.
+# An empty `alpha_profile` means the maximum angle throughout; a shorter one is
+# extended with its last value and a longer one is cut to the grid.
 function _edg_closed_form_heat_load_trajectory(
     config,
     p::AbstractPredictionContext,
@@ -298,18 +329,26 @@ function _edg_closed_form_heat_load_trajectory(
     alpha_profile::Vector{Float64}=Float64[];
     prediction_step_s::Float64=0.1,
     remaining_reference=nothing,
+    scratch=nothing,
 )
     planet = planet_constants(p)
+    # The planet comes through the prediction context, so the compiler does not know
+    # its field types; asserting them once as Float64 keeps the grid loop free of boxing.
+    Rp_e, g_ref = Float64(planet.Rp_e)::Float64, Float64(planet.g_ref)::Float64
+    gas_constant, specific_heat_ratio, planet_temperature =
+        Float64(planet.R)::Float64, Float64(planet.γ)::Float64, Float64(planet.T)::Float64
+    density_fit = _edg_closed_form_density_fit(planet)
     duration = remaining_reference === nothing ?
         _edg_drag_passage_duration(config, p, pos, vel, mass) : remaining_reference.duration
-    times = _edg_prediction_time_grid(duration, prediction_step_s)
+    track = _edg_track(scratch)
+    times = _edg_prediction_time_grid!(track.time, duration, prediction_step_s)
     n = length(times)
-    h = Vector{Float64}(undef, n)
-    gamma = Vector{Float64}(undef, n)
-    speed = Vector{Float64}(undef, n)
-    rho = Vector{Float64}(undef, n)
-    temperature = Vector{Float64}(undef, n)
-    speed_ratio = Vector{Float64}(undef, n)
+    h = resize!(track.h, n)
+    gamma = resize!(track.gamma, n)
+    speed = resize!(track.speed, n)
+    rho = resize!(track.rho, n)
+    temperature = resize!(track.temperature, n)
+    speed_ratio = resize!(track.speed_ratio, n)
 
     r0 = norm(pos)
     v0 = max(norm(vel), eps(Float64))
@@ -318,60 +357,58 @@ function _edg_closed_form_heat_load_trajectory(
     t_peri = remaining_reference === nothing ? max(0.5 * duration, eps(Float64)) : remaining_reference.t_peri
     cost_3 = v0 * gamma0
     curvature = remaining_reference === nothing ? -cost_3 / t_peri : remaining_reference.curvature
-    vertical_rates = cost_3 .+ curvature .* times
 
-    for j in eachindex(times)
+    area_total = _edg_total_ref_area(spacecraft)
+    area_panels = min(_edg_controlled_ref_area(spacecraft, config.controlled_panel_links), area_total)
+    area_spacecraft = max(0.0, area_total - area_panels)
+    T0 = max(planet_temperature, eps(Float64))
+    S0 = v0 / sqrt(max(2.0 * gas_constant * T0, eps(Float64)))
+    cl_high, cd_high = _edg_weighted_aero_coefficients(spacecraft, T0, S0, config.max_alpha_rad)
+    cl_low, cd_low = _edg_weighted_aero_coefficients(spacecraft, T0, S0, 0.0)
+    f1, f2_scale, time_shift = remaining_reference === nothing ?
+        (_edg_closed_form_f1_and_f2_scale(planet, v0, gamma0)..., 0.0) :
+        (_edg_closed_form_f1_and_f2_scale(planet, remaining_reference.entry_speed,
+            remaining_reference.entry_gamma)..., remaining_reference.phase)
+    alpha_count = length(alpha_profile)
+
+    # The first speed offset anchors the whole speed profile, so the speed roots
+    # go into `speed` first and are shifted in a second pass.
+    for j in 1:n
         tau = times[j]
         altitude = remaining_reference === nothing ?
             altitude0 + cost_3 * (tau - tau^2 / (2.0 * t_peri)) :
             altitude0 + cost_3 * tau + 0.5 * curvature * tau^2
         h[j] = altitude
-        rho[j] = _edg_closed_form_density(planet, altitude)
-        temperature[j] = planet.T
-    end
+        rho[j] = _edg_closed_form_density(density_fit, altitude)
+        temperature[j] = planet_temperature
 
-    if isempty(alpha_profile)
-        alpha_profile = fill(config.max_alpha_rad, n)
-    elseif length(alpha_profile) > n
-        alpha_profile = alpha_profile[1:n]
-    elseif length(alpha_profile) < n
-        alpha_profile = vcat(alpha_profile, fill(last(alpha_profile), n - length(alpha_profile)))
+        alpha = alpha_count == 0 ? config.max_alpha_rad : alpha_profile[min(j, alpha_count)]
+        cd_t = cd_low + alpha * (cd_high - cd_low) / (pi / 2)
+        cl_t = cl_low + alpha * (cl_high - cl_low) / (pi / 2)
+        cost_1 = rho[j] * cd_t * area_total / (2.0 * mass) * alpha
+        cost_2 = rho[j] * cl_t * area_total / (2.0 * mass)
+        f2 = f2_scale * (tau + time_shift) / (2.0 * t_peri)
+        epsilon = f1 +
+            f2 * config.max_alpha_rad * area_panels / area_total +
+            f2 * (pi / 2) * area_spacecraft / area_total
+        k1 = cost_2 + (1.0 / (Rp_e + altitude))
+        vertical_rate = cost_3 + curvature * tau
+        k2 = remaining_reference === nothing ?
+            (cost_1 * cost_3) * (1.0 - tau / t_peri) : cost_1 * vertical_rate
+        k3 = -g_ref - epsilon
+        discriminant = (k2 / k1)^2 - 4.0 * (k3 / k1)
+        speed[j] = (k2 / k1 - sqrt(discriminant)) / 2.0
     end
-
-    area_total = _edg_total_ref_area(spacecraft)
-    area_panels = min(_edg_controlled_ref_area(spacecraft, config.controlled_panel_links), area_total)
-    area_spacecraft = max(0.0, area_total - area_panels)
-    T0 = max(Float64(planet.T), eps(Float64))
-    S0 = v0 / sqrt(max(2.0 * planet.R * T0, eps(Float64)))
-    cl_high, cd_high = _edg_weighted_aero_coefficients(spacecraft, T0, S0, config.max_alpha_rad)
-    cl_low, cd_low = _edg_weighted_aero_coefficients(spacecraft, T0, S0, 0.0)
-    cd_t = cd_low .+ alpha_profile .* (cd_high - cd_low) ./ (pi / 2)
-    cl_t = cl_low .+ alpha_profile .* (cl_high - cl_low) ./ (pi / 2)
-    cost_1 = rho .* cd_t .* area_total ./ (2.0 * mass) .* alpha_profile
-    cost_2 = rho .* cl_t .* area_total ./ (2.0 * mass)
-    f1, f2 = remaining_reference === nothing ?
-        _edg_closed_form_f1_f2(planet, v0, gamma0, times, t_peri) :
-        _edg_closed_form_f1_f2(planet, remaining_reference.entry_speed,
-            remaining_reference.entry_gamma, times .+ remaining_reference.phase, t_peri)
-    epsilon = f1 .+
-        f2 .* config.max_alpha_rad .* area_panels ./ area_total .+
-        f2 .* (pi / 2) .* area_spacecraft ./ area_total
-    k1 = cost_2 .+ (1.0 ./ (planet.Rp_e .+ h))
-    k2 = remaining_reference === nothing ?
-        (cost_1 .* cost_3) .* (1.0 .- times ./ t_peri) : cost_1 .* vertical_rates
-    k3 = -planet.g_ref .- epsilon
-    discriminant = (k2 ./ k1).^2 .- 4.0 .* (k3 ./ k1)
-    speed_root = (k2 ./ k1 .- sqrt.(discriminant)) ./ 2.0
-    speed_offset = v0 - speed_root[1]
-    speed .= max.(speed_root .+ speed_offset, eps(Float64))
-    gamma .= remaining_reference === nothing ?
-        cost_3 .* (1.0 .- times ./ t_peri) ./ speed : vertical_rates ./ speed
-    for j in eachindex(times)
-        sound_speed = sqrt(max(0.0, planet.γ * planet.R * temperature[j]))
-        speed_ratio[j] = sound_speed > 0.0 ? sqrt(0.5 * planet.γ) * speed[j] / sound_speed : 0.0
+    speed_offset = v0 - speed[1]
+    for j in 1:n
+        tau = times[j]
+        speed[j] = max(speed[j] + speed_offset, eps(Float64))
+        gamma[j] = remaining_reference === nothing ?
+            cost_3 * (1.0 - tau / t_peri) / speed[j] : (cost_3 + curvature * tau) / speed[j]
+        sound_speed = sqrt(max(0.0, specific_heat_ratio * gas_constant * temperature[j]))
+        speed_ratio[j] = sound_speed > 0.0 ? sqrt(0.5 * specific_heat_ratio) * speed[j] / sound_speed : 0.0
     end
-
-    return (time=times, h=h, gamma=gamma, speed=speed, rho=rho, temperature=temperature, speed_ratio=speed_ratio)
+    return track
 end
 
 function _edg_integrated_heat_load_trajectory(
@@ -449,14 +486,16 @@ function _edg_integrated_heat_load_trajectory(
     )
 end
 
-function _edg_heat_load_costates(track, alpha_profile::Vector{Float64}, coeffs, mass::Float64, area::Float64, planet, scale_height::Float64, k::Float64)
+function _edg_heat_load_costates(track, alpha_profile::Vector{Float64}, coeffs, mass::Float64, area::Float64, planet, scale_height::Float64, k::Float64; scratch=nothing)
     n = length(track.time)
-    lambda_v = zeros(Float64, n)
-    lambda_gamma = zeros(Float64, n)
-    lambda_h = zeros(Float64, n)
-    lambda_switch = Vector{Float64}(undef, n)
+    lambda_v = _edg_buffer(scratch, Val(:lambda_v), n)
+    lambda_gamma = _edg_buffer(scratch, Val(:lambda_gamma), n)
+    lambda_h = _edg_buffer(scratch, Val(:lambda_h), n)
+    lambda_switch = _edg_buffer(scratch, Val(:lambda_switch), n)
 
+    # The backward sweep below sets every other entry.
     lambda_v[end] = track.speed[end]
+    lambda_gamma[end] = 0.0
     lambda_h[end] = planet.μ / max((planet.Rp_e + track.h[end])^2, eps(Float64))
 
     for j in n:-1:2
@@ -496,14 +535,14 @@ function _edg_heat_load_costates(track, alpha_profile::Vector{Float64}, coeffs, 
     return (; lambda_switch, lambda_v, lambda_gamma, lambda_h)
 end
 
-function _edg_heat_load_lambdas(track, alpha_profile::Vector{Float64}, coeffs, mass::Float64, area::Float64, planet, scale_height::Float64, k::Float64)
-    costates = _edg_heat_load_costates(track, alpha_profile, coeffs, mass, area, planet, scale_height, k)
+function _edg_heat_load_lambdas(track, alpha_profile::Vector{Float64}, coeffs, mass::Float64, area::Float64, planet, scale_height::Float64, k::Float64; scratch=nothing)
+    costates = _edg_heat_load_costates(track, alpha_profile, coeffs, mass, area, planet, scale_height, k; scratch=scratch)
     return costates.lambda_switch, costates.lambda_v
 end
 
-function _edg_heat_load_alpha_profile(config, track, coeffs, mass::Float64, area::Float64, planet, scale_height::Float64, k::Float64, seed_profile::Vector{Float64})
-    lambda_switch, lambda_v = _edg_heat_load_lambdas(track, seed_profile, coeffs, mass, area, planet, scale_height, k)
-    profile = similar(seed_profile)
+function _edg_heat_load_alpha_profile(config, track, coeffs, mass::Float64, area::Float64, planet, scale_height::Float64, k::Float64, seed_profile::Vector{Float64}; scratch=nothing)
+    lambda_switch, lambda_v = _edg_heat_load_lambdas(track, seed_profile, coeffs, mass, area, planet, scale_height, k; scratch=scratch)
+    profile = _edg_buffer(scratch, Val(:raw), length(seed_profile))
     for j in eachindex(profile)
         profile[j] = lambda_v[j] >= lambda_switch[j] ? config.max_alpha_rad : config.min_alpha_rad
     end
@@ -532,12 +571,14 @@ function _edg_constrained_heat_load_alpha_profile(
     raw_profile::Vector{Float64};
     heat_rate_control::Bool,
     structural_control::Bool,
+    scratch=nothing,
 )
-    profile = similar(raw_profile)
+    profile = _edg_buffer(scratch, Val(:high), length(raw_profile))
     alpha_past = config.max_alpha_rad
     thermal_model = thermal_parameters(p)
-    taf = hasproperty(thermal_model, :thermal_accomodation_factor) ? Float64(thermal_model.thermal_accomodation_factor) : 1.0
+    taf = hasproperty(thermal_model, :thermal_accomodation_factor) ? Float64(thermal_model.thermal_accomodation_factor)::Float64 : 1.0
     planet = planet_constants(p)
+    gas_constant, specific_heat_ratio = Float64(planet.R)::Float64, Float64(planet.γ)::Float64
 
     for j in eachindex(raw_profile)
         base_alpha = clamp(raw_profile[j], config.min_alpha_rad, config.max_alpha_rad)
@@ -553,16 +594,9 @@ function _edg_constrained_heat_load_alpha_profile(
 
         if heat_rate_control
             alpha_hr = _energy_depletion_heatrate_root_alpha(
-                taf=taf,
-                rho=env.rho,
-                T_p=env.temperature,
-                R=planet.R,
-                gamma=planet.γ,
-                S=env.molecular_speed_ratio,
-                max_alpha=base_alpha,
-                min_alpha=_edg_constraint_min_alpha(config),
-                heat_rate_limit=config.heat_rate_limit_w_cm2,
-                alpha_past=alpha_past,
+                taf, env.rho, env.temperature, gas_constant, specific_heat_ratio,
+                env.molecular_speed_ratio, base_alpha, _edg_constraint_min_alpha(config),
+                config.heat_rate_limit_w_cm2, alpha_past,
             )
         end
 
@@ -847,20 +881,21 @@ function _edg_heat_load_shooting_profile(
         best_residual_norm, best_result.initial_costates
 end
 
-function _edg_profile_heat_rates(config, p::AbstractPredictionContext, track, alpha_profile::Vector{Float64}; heat_rate_control::Bool)
+function _edg_profile_heat_rates(config, p::AbstractPredictionContext, track, alpha_profile::Vector{Float64}; heat_rate_control::Bool, scratch=nothing)
     thermal_model = thermal_parameters(p)
-    taf = hasproperty(thermal_model, :thermal_accomodation_factor) ? Float64(thermal_model.thermal_accomodation_factor) : 1.0
+    taf = hasproperty(thermal_model, :thermal_accomodation_factor) ? Float64(thermal_model.thermal_accomodation_factor)::Float64 : 1.0
     planet = planet_constants(p)
+    gas_constant, specific_heat_ratio = Float64(planet.R)::Float64, Float64(planet.γ)::Float64
     heat_rate_limit = config.heat_rate_limit_w_cm2
-    qdot = Vector{Float64}(undef, length(track.time))
+    qdot = _edg_buffer(scratch, Val(:qdot), length(track.time))
     for j in eachindex(track.time)
         rate = _energy_depletion_heat_rate_calc(
             taf,
             max(0.0, track.rho[j]),
             track.temperature[j],
             track.temperature[j],
-            planet.R,
-            planet.γ,
+            gas_constant,
+            specific_heat_ratio,
             max(0.0, track.speed_ratio[j]),
             alpha_profile[j],
         )
@@ -873,25 +908,25 @@ function _edg_profile_heat_rates(config, p::AbstractPredictionContext, track, al
     return qdot
 end
 
-function _edg_profile_heat_load(config, p::AbstractPredictionContext, track, alpha_profile::Vector{Float64}; heat_rate_control::Bool)
-    qdot = _edg_profile_heat_rates(config, p, track, alpha_profile; heat_rate_control=heat_rate_control)
+function _edg_profile_heat_load(config, p::AbstractPredictionContext, track, alpha_profile::Vector{Float64}; heat_rate_control::Bool, scratch=nothing)
+    qdot = _edg_profile_heat_rates(config, p, track, alpha_profile; heat_rate_control=heat_rate_control, scratch=scratch)
     return sum(qdot) * last(track.time) / length(track.time)
 end
 
 function _edg_first_low_alpha_interval_indices(config, alpha_profile::Vector{Float64})
-    low = map(alpha -> alpha <= config.min_alpha_rad + 1e-8, alpha_profile)
-    first_low = findfirst(identity, low)
+    is_low(alpha) = alpha <= config.min_alpha_rad + 1e-8
+    first_low = findfirst(is_low, alpha_profile)
     first_low === nothing && return nothing
 
     last_low = first_low
-    while last_low < lastindex(low) && low[last_low + 1]
+    while last_low < lastindex(alpha_profile) && is_low(alpha_profile[last_low + 1])
         last_low += 1
     end
     return (first_low, last_low)
 end
 
-function _edg_first_two_switch_alpha_profile(config, alpha_profile::Vector{Float64}, high_profile::Vector{Float64}=fill(config.max_alpha_rad, length(alpha_profile)))
-    applied_profile = copy(high_profile)
+function _edg_first_two_switch_alpha_profile(config, alpha_profile::Vector{Float64}, high_profile::Vector{Float64}=fill(config.max_alpha_rad, length(alpha_profile)); scratch=nothing)
+    applied_profile = copyto!(_edg_buffer(scratch, Val(:applied), length(high_profile)), high_profile)
     interval = _edg_first_low_alpha_interval_indices(config, alpha_profile)
     interval === nothing && return applied_profile
 
@@ -910,6 +945,9 @@ function _edg_low_alpha_switch_window(config, t::Float64, track, alpha_profile::
     end
     return (t + track.time[first_low], t + track.time[last_low])
 end
+
+# The unconstrained input of the constraints: the maximum angle throughout.
+_edg_max_alpha_profile(config, n::Int, scratch) = fill!(_edg_buffer(scratch, Val(:filled), n), config.max_alpha_rad)
 
 function _edg_heat_load_profile_for_k(
     config,
@@ -931,6 +969,9 @@ function _edg_heat_load_profile_for_k(
     area = _edg_total_ref_area(spacecraft)
     scale_height = _edg_heat_load_scale_height(p)
     prediction_step_s = config.heat_load_switch_solver == :tpbvp_integration ? 1.0 : 0.1
+    # The shooting branch keeps tracks that it hands on, so only the closed-form
+    # branch reuses the task's buffers.
+    scratch = config.heat_load_switch_solver == :tpbvp_integration ? nothing : _edg_heat_load_scratch()
     base_track = _edg_closed_form_heat_load_trajectory(
         config,
         p,
@@ -941,6 +982,7 @@ function _edg_heat_load_profile_for_k(
         t,
         env;
         prediction_step_s=prediction_step_s,
+        scratch=scratch,
     )
     high_profile = _edg_constrained_heat_load_alpha_profile(
         config,
@@ -948,9 +990,10 @@ function _edg_heat_load_profile_for_k(
         spacecraft,
         controlled_panel_links,
         base_track,
-        fill(config.max_alpha_rad, length(base_track.time));
+        _edg_max_alpha_profile(config, length(base_track.time), scratch);
         heat_rate_control=heat_rate_control,
         structural_control=structural_control,
+        scratch=scratch,
     )
 
     if config.heat_load_switch_solver == :tpbvp_integration
@@ -982,26 +1025,27 @@ function _edg_heat_load_profile_for_k(
     end
 
     track = base_track
-    raw_profile = fill(config.max_alpha_rad, length(track.time))
-    applied_profile = copy(high_profile)
+    raw_profile = _edg_buffer(scratch, Val(:raw), length(track.time))
+    applied_profile = copyto!(_edg_buffer(scratch, Val(:applied), length(high_profile)), high_profile)
     previous_heat_load = 0.0
     heat_load_change = Inf
     iterations = 0
     while heat_load_change > 1e-3 && iterations < 100
         raw_profile, _, _ = _edg_heat_load_alpha_profile(
-            config, track, coeffs, mass, area, planet, scale_height, k, applied_profile
+            config, track, coeffs, mass, area, planet, scale_height, k, applied_profile; scratch=scratch
         )
         high_profile = _edg_constrained_heat_load_alpha_profile(
             config, p, spacecraft, controlled_panel_links, track,
-            fill(config.max_alpha_rad, length(track.time));
+            _edg_max_alpha_profile(config, length(track.time), scratch);
             heat_rate_control=heat_rate_control,
             structural_control=structural_control,
+            scratch=scratch,
         )
-        applied_profile = _edg_first_two_switch_alpha_profile(config, raw_profile, high_profile)
+        applied_profile = _edg_first_two_switch_alpha_profile(config, raw_profile, high_profile; scratch=scratch)
         track = _edg_closed_form_heat_load_trajectory(
-            config, p, spacecraft, pos, vel, mass, t, env, applied_profile
+            config, p, spacecraft, pos, vel, mass, t, env, applied_profile; scratch=scratch
         )
-        predicted_heat_load = _edg_profile_heat_load(config, p, track, applied_profile; heat_rate_control=false)
+        predicted_heat_load = _edg_profile_heat_load(config, p, track, applied_profile; heat_rate_control=false, scratch=scratch)
         heat_load_change = abs(predicted_heat_load - previous_heat_load)
         previous_heat_load = predicted_heat_load
         iterations += 1
@@ -1039,6 +1083,7 @@ function _edg_solve_heat_load_switches(
         high_k = _edg_planet_named(planet, "venus") ? 100.0 : 10.0
     end
 
+    scratch = _edg_heat_load_scratch()
     last_track = Ref{Any}(nothing)
     last_profile = Ref{Vector{Float64}}(Float64[])
     shooting_solutions = Vector{Tuple{Float64, SVector{3, Float64}}}()
@@ -1076,6 +1121,7 @@ function _edg_solve_heat_load_switches(
             track,
             profile;
             heat_rate_control=false,
+            scratch=scratch,
         )
         return predicted_load - target_load
     end
@@ -1222,21 +1268,26 @@ function _edg_heat_load_security_required(
     planned_switches::NTuple{2, Float64}=(Inf, Inf),
 )
     mass = _edg_predict_mass(spacecraft, mass_state)
-    track = _edg_remaining_closed_form_heat_load_trajectory(config, p, spacecraft, pos, vel, mass, t, env)
+    scratch = _edg_heat_load_scratch()
+    track = _edg_remaining_closed_form_heat_load_trajectory(config, p, spacecraft, pos, vel, mass, t, env; scratch=scratch)
     function planned_profile(track)
-        nominal = [isfinite(planned_switches[1]) && isfinite(planned_switches[2]) &&
-            planned_switches[1] < planned_switches[2] &&
-            planned_switches[1] <= t + tau <= planned_switches[2] ?
-            config.min_alpha_rad : config.max_alpha_rad for tau in track.time]
+        nominal = _edg_buffer(scratch, Val(:nominal), length(track.time))
+        for (j, tau) in enumerate(track.time)
+            nominal[j] = isfinite(planned_switches[1]) && isfinite(planned_switches[2]) &&
+                planned_switches[1] < planned_switches[2] &&
+                planned_switches[1] <= t + tau <= planned_switches[2] ?
+                config.min_alpha_rad : config.max_alpha_rad
+        end
         return _edg_constrained_heat_load_alpha_profile(config, p, spacecraft,
             config.controlled_panel_links, track, nominal;
             heat_rate_control=(:heat_rate in config.max_energy_submodes),
-            structural_control=(:structural_load in config.max_energy_submodes))
+            structural_control=(:structural_load in config.max_energy_submodes),
+            scratch=scratch)
     end
     profile = planned_profile(track)
-    track = _edg_remaining_closed_form_heat_load_trajectory(config, p, spacecraft, pos, vel, mass, t, env, profile)
+    track = _edg_remaining_closed_form_heat_load_trajectory(config, p, spacecraft, pos, vel, mass, t, env, profile; scratch=scratch)
     profile = planned_profile(track)
-    remaining_load = _edg_profile_heat_load(config, p, track, profile; heat_rate_control=false)
+    remaining_load = _edg_profile_heat_load(config, p, track, profile; heat_rate_control=false, scratch=scratch)
     predicted_load = heat_load_j_cm2 + remaining_load
     isfinite(predicted_load) || error("EDG planned-profile heat prediction is nonfinite.")
     return predicted_load >= config.heat_load_limit_j_cm2, t + last(track.time)

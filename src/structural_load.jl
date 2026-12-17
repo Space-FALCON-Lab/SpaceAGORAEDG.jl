@@ -35,7 +35,16 @@ function _edg_journal_spacecraft_aero_coefficients(
     controlled_panel_links::Tuple{Vararg{Int}},
     controlled_alpha::Float64,
 )
-    panel_area = _edg_controlled_panel_area(spacecraft, controlled_panel_links)
+    return _edg_journal_spacecraft_aero_coefficients(
+        spacecraft, speed_ratio, _edg_controlled_panel_area(spacecraft, controlled_panel_links), controlled_alpha)
+end
+
+function _edg_journal_spacecraft_aero_coefficients(
+    spacecraft,
+    speed_ratio::Float64,
+    panel_area::Float64,
+    controlled_alpha::Float64,
+)
     total_area = sum(max(0.0, Float64(link.ref_area)) for link in spacecraft.links)
     bus_area = max(0.0, total_area - panel_area)
     sigma = Float64(spacecraft.root.reflection_coefficient)

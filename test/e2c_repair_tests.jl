@@ -38,6 +38,14 @@ function load_definitions!(target, path, names)
     end
 end
 
+# The scratch buffers are plain types and accessors without dependencies, so the
+# fixtures load that file whole.
+function load_scratch!(target)
+    for item in Meta.parseall(read(joinpath(SOURCE, "heat_load_scratch.jl"), String)).args
+        item isa Expr && Core.eval(target, item)
+    end
+end
+
 module HeatFixture
 using Test, StaticArrays, LinearAlgebra, Roots
 struct ODEParams
@@ -47,8 +55,8 @@ const TRACK = Ref((time=[0.0, 30.0, 60.0], rates=[1.0, 1.0, 1.0]))
 const EXPECTED_PROFILE = Ref(pi/2)
 _edg_constrained_heat_load_alpha_profile(config,p,spacecraft,links,track,profile;kwargs...) = profile
 _edg_predict_mass(spacecraft, mass) = mass
-_edg_remaining_closed_form_heat_load_trajectory(args...) = TRACK[]
-function _edg_profile_heat_rates(config, p, track, profile; heat_rate_control)
+_edg_remaining_closed_form_heat_load_trajectory(args...; kwargs...) = TRACK[]
+function _edg_profile_heat_rates(config, p, track, profile; heat_rate_control, scratch=nothing)
     @test !heat_rate_control
     @test profile == fill(EXPECTED_PROFILE[], length(track.time))
     return copy(track.rates)
@@ -69,14 +77,15 @@ end
 # Encoding the solved k in the window exposes the actual root returned by Brent.
 _edg_low_alpha_switch_window(config, t, track, profile) = (t + profile[1], t + profile[1] + 1.0)
 end
+load_scratch!(HeatFixture)
 load_definitions!(HeatFixture, HEAT, [:_edg_profile_heat_load, :_edg_heat_load_security_required])
 
 # Root fixtures need variable profiles, independently from the all-minimum security fixture.
 module RootFixture
 using Test, StaticArrays, LinearAlgebra, Roots
-using ..HeatFixture: ODEParams, ROOT_K, RESIDUAL_MODE, K_SEEN, _edg_predict_mass,
+using ..HeatFixture: _edg_heat_load_scratch, _edg_buffer, ODEParams, ROOT_K, RESIDUAL_MODE, K_SEEN, _edg_predict_mass,
     _edg_heat_load_coefficients, _edg_heat_load_profile_for_k, _edg_low_alpha_switch_window
-_edg_profile_heat_rates(config, p, track, profile; heat_rate_control) = copy(track.rates)
+_edg_profile_heat_rates(config, p, track, profile; heat_rate_control, scratch=nothing) = copy(track.rates)
 end
 load_definitions!(RootFixture, HEAT, [:_edg_planet_named, :_edg_profile_heat_load, :_edg_solve_heat_load_switches])
 
