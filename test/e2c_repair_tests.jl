@@ -78,7 +78,7 @@ using ..HeatFixture: ODEParams, ROOT_K, RESIDUAL_MODE, K_SEEN, _edg_predict_mass
     _edg_heat_load_coefficients, _edg_heat_load_profile_for_k, _edg_low_alpha_switch_window
 _edg_profile_heat_rates(config, p, track, profile; heat_rate_control) = copy(track.rates)
 end
-load_definitions!(RootFixture, HEAT, [:_edg_profile_heat_load, :_edg_solve_heat_load_switches])
+load_definitions!(RootFixture, HEAT, [:_edg_planet_named, :_edg_profile_heat_load, :_edg_solve_heat_load_switches])
 
 module ScheduleFixture
 using StaticArrays, LinearAlgebra

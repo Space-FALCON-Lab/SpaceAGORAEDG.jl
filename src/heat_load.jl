@@ -132,27 +132,34 @@ function _edg_chebyshev44(gamma_hat::Float64, velocity_hat::Float64, coefficient
     return sum(coefficients[j] * tg[orders[j][1] + 1] * tv[orders[j][2] + 1] for j in eachindex(orders))
 end
 
+# Case-insensitive match that, unlike comparing `lowercase(name)`, does not
+# allocate: the fits below are looked up once per prediction grid point.
+function _edg_planet_named(planet, lowercase_name::String)
+    name = String(planet.name)
+    return length(name) == length(lowercase_name) &&
+        all(pair -> lowercase(pair[1]) == pair[2], zip(name, lowercase_name))
+end
+
 function _edg_closed_form_correction_fit(planet)
-    name = lowercase(String(planet.name))
-    if name == "mars"
+    if _edg_planet_named(planet, "mars")
         return (4350.0, 450.0, -5.25, 2.25,
             (4.560850, -1.715925, -0.375150, 0.376025, -0.254500),
             (-4.74628450, -3.69824500, -6.06348525, 1.07688200, 3.54740275,
              1.27053200, -0.26357900, -1.12508600, -0.91570600, -0.17288575,
              0.045299125, 0.280380250, 0.224278500, -0.004521000, -0.025270125))
-    elseif name == "venus"
+    elseif _edg_planet_named(planet, "venus")
         return (9000.0, 600.0, -4.375, 1.375,
             (16.3939125, -0.6316500, -0.3870500, 0.3974500, -0.2209625),
             (-11.578333625, -6.131747500, -3.504510250, 1.440936250, 2.801654000,
              0.536784250, 0.049912500, -0.281389000, -0.520214000, -0.099717750,
              -0.094991375, -0.214584750, -0.037281250, 0.078927750, 0.016912750))
-    elseif name == "earth"
+    elseif _edg_planet_named(planet, "earth")
         return (9075.0, 725.0, -5.125, 2.125,
             (19.807700, -3.164075, 0.592100, -0.113625, 0.043900),
             (-1.989471500, 0.523520500, -1.992902250, 0.462889750, 1.965380250,
              0.591760750, -0.182282500, -0.886610000, -0.871433000, -0.200818750,
              0.024188625, 0.286623750, 0.468237250, 0.332824000, 0.043238125))
-    elseif name == "titan"
+    elseif _edg_planet_named(planet, "titan")
         return (2050.0, 150.0, -12.5, 6.5,
             (148.480400, 10.480925, 0.030500, -0.003725, 0.000600),
             (-8.397098625, -4.739801250, -1.473748250, 0.671454000, 1.024378750,
@@ -172,49 +179,55 @@ function _edg_closed_form_f1_f2(planet, v0::Float64, gamma0::Float64, times::Vec
     return f1, exp(log_f2) .* times ./ (2.0 * t_peri)
 end
 
+# The planets' Chebyshev fits differ in length. Padding them to one tuple type
+# with their true length alongside keeps the lookup type stable, so the fit is
+# returned without boxing.
+const _EDG_DENSITY_FIT_LENGTH = 21
+_edg_pad_density_coefficients(coefficients::Tuple) =
+    (coefficients..., ntuple(_ -> 0.0, _EDG_DENSITY_FIT_LENGTH - length(coefficients))...)
+
 function _edg_closed_form_density_fit(planet)
-    name = lowercase(String(planet.name))
-    if name == "mars"
-        return 175.0, 125.0, (-22.904887634115337, -11.841971600850178, 2.449273531108809,
+    if _edg_planet_named(planet, "mars")
+        return 175.0, 125.0, _edg_pad_density_coefficients((-22.904887634115337, -11.841971600850178, 2.449273531108809,
             0.07122528331622979, -0.3143478095124491, 0.1734745257301972,
             -0.14396272246410283, 0.06104818577407287, 0.0738268254164405,
             -0.11983534975043726, 0.052506209635111954, 0.0022260853200571835,
-            -0.0245022530854842)
-    elseif name == "venus"
-        return 150.0, 100.0, (-17.17603495187312, -15.971487996237625, 3.1916728583530163,
+            -0.0245022530854842)), 13
+    elseif _edg_planet_named(planet, "venus")
+        return 150.0, 100.0, _edg_pad_density_coefficients((-17.17603495187312, -15.971487996237625, 3.1916728583530163,
             0.8296122739608919, -0.891116626156514, -0.018054118127076735,
             0.2016004439406335, 0.0537350005662433, -0.06184791826147179,
             -0.002221184567720138, -0.03852447322489234, 0.11389766896205009,
-            -0.023720859333601994)
-    elseif name == "earth"
-        return 275.5, 225.0, (-20.5897273251208688, -8.56737992269037107, 3.45019353462444567,
+            -0.023720859333601994)), 13
+    elseif _edg_planet_named(planet, "earth")
+        return 275.5, 225.0, _edg_pad_density_coefficients((-20.5897273251208688, -8.56737992269037107, 3.45019353462444567,
             -1.76485096058359936, 0.601801952591328626, 0.0724429484383713046,
             -0.330361927785729759, 0.307509524503914389, -0.158408358148278777,
             0.00777052279665210299, 0.0781913274877799047, -0.0903365513831131534,
             0.0560317850649417070, -0.0122200602431319916, -0.0147378888840894624,
             0.0175437183414442650, -0.00428819900201210177, -0.0110920129900025574,
-            0.0182659646193858177, -0.0151388155198109841, 0.00619700872461139817)
-    elseif name == "titan"
-        return 1025.0, 975.0, (-19.4278696179288133, -14.4426058071846857, 2.69604850426823095,
+            0.0182659646193858177, -0.0151388155198109841, 0.00619700872461139817)), 21
+    elseif _edg_planet_named(planet, "titan")
+        return 1025.0, 975.0, _edg_pad_density_coefficients((-19.4278696179288133, -14.4426058071846857, 2.69604850426823095,
             -0.336162464509102088, 0.0900778126111024535, -0.136262683746282226,
             0.232875124056659416, -0.226385345471503546, 0.118549197857537245,
             -0.0289659248379974324, 0.0165054791585107323, -0.0478606382329083910,
             0.0650600435627339962, -0.0503265704035375031, 0.0226198266668309125,
             -0.00645321729948887882, 0.00509967575456080676, -0.00943672721749253159,
-            0.00948561230043162319, -0.00620859370479269826, 0.00120768474131884517)
+            0.00948561230043162319, -0.00620859370479269826, 0.00120768474131884517)), 21
     end
     throw(ArgumentError("No deprecated closed-form density fit is defined for planet $(planet.name)."))
 end
 
 function _edg_closed_form_density(planet, altitude_m::Float64)
-    center_km, half_width_km, coefficients = _edg_closed_form_density_fit(planet)
+    center_km, half_width_km, coefficients, count = _edg_closed_form_density_fit(planet)
     x = (altitude_m * 1e-3 - center_km) / half_width_km
     t_prev = 1.0
     exponent = coefficients[1]
-    length(coefficients) == 1 && return exp(exponent)
+    count == 1 && return exp(exponent)
     t_curr = x
     exponent += coefficients[2] * t_curr
-    for j in 3:length(coefficients)
+    for j in 3:count
         t_next = 2.0 * x * t_curr - t_prev
         exponent += coefficients[j] * t_next
         t_prev, t_curr = t_curr, t_next
@@ -1016,14 +1029,14 @@ function _edg_solve_heat_load_switches(
     mass = _edg_predict_mass(spacecraft, mass_state)
     coeffs = _edg_heat_load_coefficients(config, p, spacecraft, env)
     target_load = config.heat_load_limit_j_cm2
-    planet_name = lowercase(String(planet_constants(p).name))
+    planet = planet_constants(p)
     if config.heat_load_switch_solver == :tpbvp_integration
-        low_k, high_k = planet_name == "mars" ? (3.3, 10.0) :
-            planet_name == "venus" ? (0.1, 100.0) :
-            planet_name == "earth" ? (1.0, 10.0) : (1e-5, 10.0)
+        low_k, high_k = _edg_planet_named(planet, "mars") ? (3.3, 10.0) :
+            _edg_planet_named(planet, "venus") ? (0.1, 100.0) :
+            _edg_planet_named(planet, "earth") ? (1.0, 10.0) : (1e-5, 10.0)
     else
         low_k = 0.0
-        high_k = planet_name == "venus" ? 100.0 : 10.0
+        high_k = _edg_planet_named(planet, "venus") ? 100.0 : 10.0
     end
 
     last_track = Ref{Any}(nothing)
