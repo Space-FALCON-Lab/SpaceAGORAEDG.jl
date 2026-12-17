@@ -38,6 +38,7 @@ function __init__()
 end
 
 include("heat_rate.jl")
+include("heat_load_scratch.jl")
 include("heat_load.jl")
 include("structural_load.jl")
 include("targeting.jl")

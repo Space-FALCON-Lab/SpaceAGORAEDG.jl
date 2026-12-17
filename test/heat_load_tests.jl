@@ -182,17 +182,13 @@ end
     @test actual_cl ≈ expected_cl rtol=2e-14
     @test actual_cd ≈ expected_cd rtol=2e-14
 
-    times = [0.0, 100.0]
-    f1, f2 = K._edg_closed_form_f1_f2(
+    f1, f2_scale = K._edg_closed_form_f1_and_f2_scale(
         ctx.args.environment_model.planet,
         4350.0,
         deg2rad(-5.25),
-        times,
-        100.0,
     )
     @test f1 ≈ 4.6815 atol=1e-12
-    @test f2[1] == 0.0
-    @test f2[2] > 0.0
+    @test f2_scale > 0.0
     @test K._edg_closed_form_density(ctx.args.environment_model.planet, 175e3) > 0.0
 end
 
