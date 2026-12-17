@@ -102,6 +102,7 @@ include("journal_plan_tests.jl")
 include("pass_heat_tests.jl")
 include("diagnostics_tests.jl")
 include("control_composition_tests.jl")
+include("allocation_tests.jl")
 
 include("service_boundary.jl")
 include("compatibility_tests.jl")
