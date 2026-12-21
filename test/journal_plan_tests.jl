@@ -60,11 +60,12 @@ struct ODEParams end
 const RATE_SCALE=Ref(1.0)
 const CALLS=Ref(0)
 _edg_predict_mass(sc,mass)=mass
-_edg_remaining_closed_form_heat_load_trajectory(args...)=(CALLS[]+=1;(time=[0.0,1.0,2.0],))
+_edg_remaining_closed_form_heat_load_trajectory(args...;kwargs...)=(CALLS[]+=1;(time=[0.0,1.0,2.0],))
 _edg_constrained_heat_load_alpha_profile(config,p,sc,links,track,profile;kwargs...)=profile
 _edg_profile_heat_rates(config,p,track,profile;kwargs...)=RATE_SCALE[].*profile
 _edg_in_drag_passage(p,env)=true
 end
+Core.eval(EDGJournalSecurityFixture, :(using Main.EDGE2cRepairTests.HeatFixture: _edg_heat_load_scratch, _edg_buffer))
 for name in (:_edg_profile_heat_load,:_edg_heat_load_security_required,:_edg_update_heat_load_security!)
     EDGE2cRepairTests.load_definitions!(EDGJournalSecurityFixture,EDGE2cRepairTests.HEAT,[name])
 end
@@ -112,7 +113,7 @@ end
         pos,vel,env=state_at(fraction*nu_exit)
         track=K._edg_remaining_closed_form_heat_load_trajectory(c.config,c.p,c.spacecraft,pos,vel,461.0,0.0,env;prediction_step_s=1.0)
         shifted=K._edg_remaining_closed_form_heat_load_trajectory(c.config,c.p,c.spacecraft,pos,vel,461.0,50_000.0,env;prediction_step_s=1.0)
-        @test shifted==track # Absolute mission time cannot restart the passage.
+        @test all(getfield(shifted,f)==getfield(track,f) for f in fieldnames(typeof(track))) # Absolute mission time cannot restart the passage.
         @test all(isfinite,track.h) && all(isfinite,track.speed) && all(isfinite,track.rho)
         @test first(track.h)==env.altitude_m
         @test first(track.speed)≈norm(vel) atol=1e-10
