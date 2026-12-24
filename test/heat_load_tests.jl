@@ -104,6 +104,28 @@
         ctx_constraints.config.controlled_panel_links,
         ctx_constraints.config.max_alpha_rad,
     ) == ctx_constraints.config.min_alpha_rad
+
+    # At the full panel angle the limit binds exactly when the dynamic pressure
+    # exceeds it, whatever the drag areas are.
+    limit = ctx_constraints.config.structural_load_limit_pa
+    structural_alpha(q, base) = K._energy_depletion_struct_load_root_alpha(
+        ctx_constraints.config,
+        merge(infeasible_env, (dynamic_pressure=q,)),
+        ctx_constraints.spacecraft,
+        ctx_constraints.config.controlled_panel_links,
+        base,
+    )
+    max_alpha = ctx_constraints.config.max_alpha_rad
+    for q in (1e-3 * limit, prevfloat(limit), limit)
+        @test structural_alpha(q, max_alpha) == max_alpha
+    end
+    @test structural_alpha(1.1 * limit, max_alpha) < max_alpha
+    # Below the full angle the drag is smaller, so the same pressure still passes.
+    @test structural_alpha(limit, 0.5 * max_alpha) == 0.5 * max_alpha
+    # A pressure that is not a positive number leaves the commanded angle alone.
+    for q in (NaN, Inf, 0.0, -1.0)
+        @test structural_alpha(q, 0.5 * max_alpha) == 0.5 * max_alpha
+    end
 end
 
 @testset "EDG Phase 1 legacy equation parity" begin
