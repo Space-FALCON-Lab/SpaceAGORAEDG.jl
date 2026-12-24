@@ -123,6 +123,12 @@ function _energy_depletion_struct_load_root_alpha(
     temperature = env.temperature
     speed_ratio = max(env.molecular_speed_ratio, eps(Float64))
 
+    # At the reference angle the drag areas cancel, so q <= limit already implies
+    # q * area <= limit * area: rounding is monotone, and the area is nonnegative.
+    if max_alpha == config.max_alpha_rad && q <= limit && isfinite(speed_ratio)
+        return max_alpha
+    end
+
     reference_drag_area = _energy_depletion_struct_drag_area(
         spacecraft,
         temperature,
