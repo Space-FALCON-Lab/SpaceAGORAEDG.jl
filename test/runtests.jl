@@ -97,6 +97,7 @@ end
 include("kernel_fixtures.jl")
 include("e2c_repair_tests.jl")
 include("heat_load_tests.jl")
+include("structural_load_equivalence_tests.jl")
 include("targeting_tests.jl")
 include("journal_plan_tests.jl")
 include("pass_heat_tests.jl")

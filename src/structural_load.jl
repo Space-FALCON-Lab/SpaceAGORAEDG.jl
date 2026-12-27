@@ -120,7 +120,6 @@ function _energy_depletion_struct_load_root_alpha(
 
     min_alpha = _edg_constraint_min_alpha(config)
     max_alpha = clamp(base_alpha, min_alpha, config.max_alpha_rad)
-    temperature = env.temperature
     speed_ratio = max(env.molecular_speed_ratio, eps(Float64))
 
     # At the reference angle the drag areas cancel, so q <= limit already implies
@@ -129,32 +128,22 @@ function _energy_depletion_struct_load_root_alpha(
         return max_alpha
     end
 
-    reference_drag_area = _energy_depletion_struct_drag_area(
-        spacecraft,
-        temperature,
-        speed_ratio,
-        controlled_panel_links,
-        config.max_alpha_rad,
-        config,
-    )
-    drag_limit = limit * reference_drag_area
+    # Everything below that does not depend on the panel angle is computed once;
+    # each expression matches _edg_journal_spacecraft_aero_coefficients.
+    total_area = sum(max(0.0, Float64(link.ref_area)) for link in spacecraft.links)
+    panel_area = _edg_controlled_panel_area(spacecraft, controlled_panel_links)
+    bus_area = max(0.0, total_area - panel_area)
+    sigma = Float64(spacecraft.root.reflection_coefficient)
+    _, cd_bus = _edg_journal_plate_coefficients(speed_ratio, pi / 2, sigma)
+    inv_area = 1.0 / max(total_area, eps(Float64))
+    function drag_area(alpha)
+        _, cd_panel = _edg_journal_plate_coefficients(speed_ratio, alpha, sigma)
+        return ((cd_panel * panel_area + cd_bus * bus_area) * inv_area) * total_area
+    end
 
-    drag_at_max = q * _energy_depletion_struct_drag_area(
-        spacecraft,
-        temperature,
-        speed_ratio,
-        controlled_panel_links,
-        max_alpha,
-        config,
-    )
-    drag_at_min = q * _energy_depletion_struct_drag_area(
-        spacecraft,
-        temperature,
-        speed_ratio,
-        controlled_panel_links,
-        min_alpha,
-        config,
-    )
+    drag_limit = limit * drag_area(config.max_alpha_rad)
+    drag_at_max = q * drag_area(max_alpha)
+    drag_at_min = q * drag_area(min_alpha)
 
     if drag_at_max <= drag_limit
         return max_alpha
@@ -164,14 +153,7 @@ function _energy_depletion_struct_load_root_alpha(
         return min_alpha
     end
 
-    f(alpha) = q * _energy_depletion_struct_drag_area(
-        spacecraft,
-        temperature,
-        speed_ratio,
-        controlled_panel_links,
-        alpha,
-        config,
-    ) - drag_limit
+    f(alpha) = q * drag_area(alpha) - drag_limit
 
     alpha = try
         Roots.find_zero(f, (0.0, pi / 2), Roots.Bisection())
